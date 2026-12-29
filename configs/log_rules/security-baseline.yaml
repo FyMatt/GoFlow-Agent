@@ -1,0 +1,43 @@
+# 内置检测规则集：security-baseline
+# 与 GoFlow security-operations 工作流配合使用。规则是启发式基线，不替代专业 SIEM。
+rules:
+  - name: failed-password
+    pattern: '(?i)failed password'
+    severity: warning
+    description: 失败密码尝试，常见于口令枚举/暴力破解
+    cwe: CWE-307
+  - name: sudo-command
+    pattern: '(?i)sudo:.*COMMAND='
+    severity: critical
+    description: sudo 命令执行，需核对是否为授权变更
+    cwe: CWE-250
+  - name: web-5xx
+    pattern: '\s5[0-9]{2}\s'
+    severity: error
+    description: Web 5xx 响应，可能掩盖错误处理或注入探测
+    cwe: CWE-755
+  - name: account-lockout
+    pattern: '(?i)account locked|lockout'
+    severity: warning
+    description: 账户锁定事件，提示认证滥用
+    cwe: CWE-307
+  - name: service-stop
+    pattern: '(?i)service .*stopped|stopping service'
+    severity: warning
+    description: 服务停止事件，需确认是否为计划内变更
+    cwe: CWE-400
+  - name: firewall-change
+    pattern: '(?i)firewall|iptables|netsh advfirewall'
+    severity: error
+    description: 防火墙相关变更，需核对授权与回滚
+    cwe: CWE-284
+  - name: firewall-deny
+    pattern: '(?i)\b(deny|drop)\b'
+    severity: warning
+    description: 防火墙拒绝/丢弃事件，可能为扫描或策略拦截
+    cwe: CWE-284
+  - name: auth-failure
+    pattern: '(?i)auth fail|authentication failed'
+    severity: warning
+    description: 认证失败事件，需结合来源评估暴力破解
+    cwe: CWE-287

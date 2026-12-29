@@ -1,0 +1,203 @@
+kind: goflow.workflow_template_resource
+version: 2
+min_supported_version: 1
+name: log-audit
+title: Ubuntu 日志与健康审计
+description: 只读采集 Ubuntu 日志与主机健康，规则匹配后由独立报告阶段汇总。
+category: security-operations
+tags: [security, operations, log-audit, health]
+stages: 4
+graph:
+  name: log-audit
+  description: 日志采集/规则 → 健康采集/报告 → 汇总报告 → 质量门。
+  budget:
+    soft_llm_calls: 36
+    hard_llm_calls: 50
+    soft_continuations: 1
+    hard_continuations: 2
+  stages:
+    - name: start
+      node_type: start
+      agent: ""
+      skill: ""
+      next: [collect]
+      position: {x: 60, y: 200}
+    - name: collect
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      model:
+        provider: primary
+        max_tokens: 2400
+        temperature: 0.1
+      params:
+        max_model_calls: "16"
+        max_total_model_calls: "20"
+        max_iterations: "10"
+        require_workspace_mutation: "false"
+        purpose: 先调用 external_tools/domain_preflight（domain=operations，target_id 使用当前任务执行目标，不要硬编码 ubuntu-vm，required_paths=[logs/ubuntu-auth.log]）确认环境；blocked 则停止并说明缺失项，不要继续模型分析。随后用 ssh_tools/ssh_run_command（target_id 使用当前任务执行目标，不要硬编码 ubuntu-vm，也不要替换为其他主机）逐字执行 allowed_commands：tail -n 80 /var/log/auth.log；journalctl -u ssh --since -1hour --no-pager -n 80 -o short-iso；journalctl --no-pager -n 40 -o short-iso；id；ss -lntup。每条命令传 save_path 到 logs/ubuntu-*.log；随后用 log_audit_tools/audit_read_log、audit_list_rules、audit_match_rules、audit_analyze_behavior 做真实匹配和来源聚合。不要写最终报告。
+        tools: external_tools/domain_preflight,ssh_tools/ssh_run_command,log_audit_tools/audit_read_log,log_audit_tools/audit_list_rules,log_audit_tools/audit_match_rules,log_audit_tools/audit_analyze_behavior
+        output_contract: 中文小节：采集命令/保存路径、SSH 成功失败登录统计、sudo/权限、端口、规则命中、来源聚合、阴性说明。
+      input:
+        request: workflow.input
+      outputs:
+        findings: result.output
+      next: [log-report]
+      position: {x: 300, y: 200}
+    - name: log-report
+      node_type: skill
+      agent: fixer
+      skill: code-writing
+      params:
+        max_model_calls: "6"
+        max_total_model_calls: "8"
+        max_iterations: "4"
+        acceptance_scope: "final"
+        require_workspace_mutation: "true"
+        purpose: 只读取 stages.collect.outputs.findings；如证据过长，先用 external_tools/context_compress 压缩，再写 docs/ubuntu-log-audit.md 并读回；不要重新采集或读取原始大日志。
+        tools: file_tools/write_file,file_tools/read_file,external_tools/context_compress
+        output_contract: 必须写 docs/ubuntu-log-audit.md 并读回；包含采集证据、SSH 登录统计、权限/端口、规则命中、风险与修复建议。
+      input:
+        findings: stages.collect.outputs.findings
+      outputs:
+        report: result.output
+      acceptance_criteria:
+        - name: has-ssh
+          ref: result.output
+          contains: SSH
+          expected: 日志审计报告包含 ssh
+        - name: has-advice
+          ref: result.output
+          contains: 建议
+          expected: 日志审计报告包含建议
+      artifacts:
+        - name: ubuntu-log-audit
+          kind: report
+          title: Ubuntu 日志审计报告
+          ref: result.output
+          summary: 采集证据、SSH 登录统计、规则命中与修复建议。
+      next: [health]
+      position: {x: 420, y: 200}
+    - name: health
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      model:
+        provider: primary
+        max_tokens: 2000
+        temperature: 0.1
+      params:
+        max_model_calls: "10"
+        max_total_model_calls: "14"
+        max_iterations: "8"
+        require_workspace_mutation: "false"
+        purpose: 用 ssh_tools/ssh_run_command（target_id 使用当前任务执行目标，不要硬编码 ubuntu-vm，也不要替换为其他主机）逐字执行 allowed_commands：df -h /；free -m；uptime；systemctl --failed --no-pager；uname -r；cat /etc/os-release，分别 save_path 到 logs/ubuntu-health-*；然后 write_file 写 docs/ubuntu-health.md 并 read_file 读回；只写健康报告，不再写日志审计报告。只读。
+        tools: ssh_tools/ssh_run_command,file_tools/write_file,file_tools/read_file
+        output_contract: 必须写 docs/ubuntu-health.md 并读回；包含磁盘、内存、负载、失败服务、内核/OS、风险与修复建议。
+      input:
+        request: workflow.input
+        findings: stages.collect.outputs.findings
+      outputs:
+        health: result.output
+        report: result.output
+      acceptance_criteria:
+        - name: has-disk
+          ref: result.output
+          contains_any: [容量, 磁盘, 分区, 使用率]
+          expected: 健康报告包含磁盘容量结论
+        - name: has-health
+          ref: result.output
+          contains: 健康
+          expected: 健康报告已生成
+      artifacts:
+        - name: ubuntu-health
+          kind: report
+          title: Ubuntu 主机健康报告
+          ref: result.output
+          summary: 磁盘、内存、负载、失败服务、内核/OS、风险与建议。
+      next: [quality]
+      position: {x: 640, y: 200}
+    - name: quality
+      node_type: quality_gate
+      agent: ""
+      skill: ""
+      params:
+        stages: collect,log-report,health
+        min_score: "70"
+        acceptance_scope: "final"
+        tolerate_retry_errors: "true"
+        ignore_exploration_errors: "true"
+        reason: 日志/健康审计缺少采集、规则命中或报告交付
+        require_acceptance: "true"
+        require_evidence: "true"
+        allow_unknown: "true"
+      routes:
+        pass: render-log
+        warning: end
+        fail: end
+      position: {x: 1100, y: 200}
+    - name: render-log
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      params:
+        max_model_calls: "3"
+        max_total_model_calls: "4"
+        max_iterations: "2"
+        require_workspace_mutation: "false"
+        tools: external_tools/render_report_docx,file_tools/read_file
+        purpose: 只调用一次 render_report_docx，把 docs/ubuntu-log-audit.md 转成 docs/ubuntu-log-audit.docx。
+        output_contract: 返回 output_path、bytes、status；不得声称成功而无工具结果。
+      outputs:
+        docx: result.output
+      artifacts:
+        - name: ops-audit-docx
+          kind: report
+          title: 运维审计 DOCX
+          ref: result.tool_results
+          summary: 确定性渲染的 DOCX。
+      acceptance_criteria:
+        - name: has-log-docx
+          ref: result.output
+          contains: .docx
+      next: [render-health]
+      position: {x: 1200, y: 200}
+    - name: render-health
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      params:
+        max_model_calls: "3"
+        max_total_model_calls: "4"
+        max_iterations: "2"
+        require_workspace_mutation: "false"
+        tools: external_tools/render_report_docx,file_tools/read_file
+        purpose: 只调用一次 render_report_docx，把 docs/ubuntu-health.md 转成 docs/ubuntu-health.docx。
+        output_contract: 返回 output_path、bytes、status；不得声称成功而无工具结果。
+      outputs:
+        docx: result.output
+      acceptance_criteria:
+        - name: has-health-docx
+          ref: result.output
+          contains: .docx
+      next: [final-quality]
+      position: {x: 1260, y: 200}
+    - name: final-quality
+      node_type: quality_gate
+      agent: ""
+      skill: ""
+      params:
+        stages: render-log,render-health
+        min_score: "90"
+        require_acceptance: "true"
+        require_evidence: "true"
+      routes:
+        pass: end
+        warning: end
+        fail: end
+      position: {x: 1320, y: 200}
+    - name: end
+      node_type: end
+      agent: ""
+      skill: ""
+      position: {x: 1360, y: 200}

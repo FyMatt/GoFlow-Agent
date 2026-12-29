@@ -1,0 +1,181 @@
+kind: goflow.workflow_template_resource
+version: 2
+min_supported_version: 1
+name: security-operations
+title: 安全运维：日志审计、告警与溯源
+description: 采集日志与事件、按规则检测威胁、通过 SMTP 发出告警，并输出可追溯的 IOC 与时间线报告。
+category: security-operations
+tags: [security, operations, logging, alerting, forensics]
+stages: 6
+graph:
+  name: security-operations
+  description: 采集 → 检测 → 告警 → 溯源 → 报告。
+  budget:
+    soft_llm_calls: 40
+    hard_llm_calls: 64
+    soft_continuations: 1
+    hard_continuations: 2
+  stages:
+    - name: start
+      node_type: start
+      agent: ""
+      skill: ""
+      next: [collect]
+      position: {x: 60, y: 200}
+
+    - name: collect
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      model:
+        provider: primary
+        max_tokens: 2000
+        temperature: 0.1
+      params:
+        max_model_calls: "6"
+        max_total_model_calls: "8"
+        require_workspace_mutation: "false"
+        purpose: 若任务提供已授权的设备 target_id，先用 ssh_tools/ssh_run_command 执行设备日志命令，并必须传 save_path 把完整 stdout 写入工作区（例如 save_path=logs/firewall-traffic.log）；不要让大日志走模型上下文。随后必须调用 log_audit_tools/audit_read_log 校验保存的文件非空，再调用 audit_list_sources 盘点来源并输出采集结论。
+        tools: ssh_tools/ssh_run_command,log_audit_tools/audit_list_sources,log_audit_tools/audit_read_log,log_audit_tools/audit_query_events,host_tools/read_log_tail,file_tools/read_file,file_tools/write_file,file_tools/search_files
+        output_contract: 输出中文小节，日志来源、采集范围、样本摘要、限制。只记录实际读到的内容，不推测未读取的文件。
+      input:
+        request: workflow.input
+      next: [detect]
+      position: {x: 340, y: 200}
+
+    - name: detect
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      model:
+        provider: primary
+        max_tokens: 2000
+        temperature: 0.1
+      params:
+        max_model_calls: "6"
+        max_total_model_calls: "8"
+        require_workspace_mutation: "false"
+        purpose: 必须调用 log_audit_tools/audit_list_rules,log_audit_tools/audit_match_rules 得到真实命中项与行号，不得只凭文本推断。
+        tools: log_audit_tools/audit_list_rules,log_audit_tools/audit_match_rules,log_audit_tools/audit_analyze_behavior,log_audit_tools/audit_read_log,log_audit_tools/audit_list_alerts,host_tools/read_log_tail
+        output_contract: 输出中文小节，检测规则、命中项、严重度、证据定位、未命中说明。规则必须显式给出正则与严重度，不得凭空判定。
+      next: [alert]
+      position: {x: 620, y: 200}
+
+    - name: alert
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      approval: true
+      model:
+        provider: primary
+        max_tokens: 1200
+        temperature: 0.1
+      params:
+        max_model_calls: "6"
+        max_total_model_calls: "8"
+        require_workspace_mutation: "false"
+        purpose: 必须调用 log_audit_tools/audit_emit_alert 发出告警并记录投递状态，不得只写文字。
+        tools: log_audit_tools/audit_emit_alert,log_audit_tools/audit_list_alerts
+        output_contract: 输出中文小节，告警等级、告警标题、投递状态、证据引用。邮件失败时如实报告失败原因。
+      next: [trace]
+      position: {x: 900, y: 200}
+
+    - name: trace
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      model:
+        provider: primary
+        max_tokens: 2400
+        temperature: 0.1
+      params:
+        max_model_calls: "8"
+        max_total_model_calls: "12"
+        require_workspace_mutation: "false"
+        purpose: 基于日志与告警构建时间线并提取 IOC；若 docs/secops-trace.md 已存在，先 delete_file 删除再 write_file 新建（不要读取旧文件内容）；不存在则直接 write_file。
+        tools: log_audit_tools/audit_read_log,log_audit_tools/audit_query_events,log_audit_tools/audit_list_alerts,file_tools/write_file,file_tools/read_file,file_tools/delete_file,file_tools/apply_patch
+        output_contract: 必须写入 docs/secops-trace.md，包含时间线、IOC、证据引用、无法确认项与剩余风险。不得编造未观察到的来源。
+      acceptance_criteria:
+        - name: has-timeline
+          ref: result.output
+          contains: 时间线
+          expected: 溯源报告包含时间线
+      artifacts:
+        - name: secops-trace
+          kind: report
+          title: 溯源时间线与 IOC
+          ref: result.output
+          summary: 时间线、IOC、证据引用与无法确认项。
+      next: [quality]
+      position: {x: 1180, y: 200}
+
+    - name: quality
+      node_type: quality_gate
+      params:
+        max_repair_rounds: "2"
+        stages: collect,detect,alert,trace
+        min_score: "70"
+        require_acceptance: "false"
+        require_evidence: "false"
+        require_verification: "false"
+        reason: 缺少日志证据、规则命中、告警记录或溯源报告
+      routes:
+        pass: final-report
+        warning: final-report
+        fail: final-report
+      position: {x: 1460, y: 200}
+
+    - name: final-report
+      node_type: skill
+      agent: security-researcher
+      skill: security-operations
+      model:
+        provider: primary
+        max_tokens: 3200
+        temperature: 0.1
+      params:
+        max_model_calls: "8"
+        max_total_model_calls: "10"
+        require_workspace_mutation: "true"
+        purpose: 允许写 docs/secops-report.md，禁止改动 docs/secops-trace.md。若报告已存在，先 delete_file 删除（不要读取旧内容），然后 write_file 新建完整报告；不存在则直接 write_file。禁止读取旧报告或日志，最后 read_file 读回校验一次。
+        tools: file_tools/write_file,file_tools/read_file,file_tools/delete_file
+        output_contract: 调用 write_file 写入 docs/secops-report.md，包含执行摘要、检测结果、告警与投递、时间线与 IOC、处置建议、限制与无法确认项；不得包含占位内容或“待补充”。
+      acceptance_criteria:
+        - name: has-executive-summary
+          ref: result.output
+          contains: 执行摘要
+          expected: 报告包含执行摘要与检测结果
+        - name: has-trace
+          ref: result.output
+          contains: 时间线
+          expected: 报告包含时间线与 IOC
+      artifacts:
+        - name: secops-report
+          kind: report
+          title: 安全运维报告
+          ref: result.output
+          summary: 执行摘要、检测结果、告警投递、时间线与 IOC、处置建议与限制。
+      next: [final-check]
+      position: {x: 1740, y: 200}
+
+    - name: final-check
+      node_type: quality_gate
+      params:
+        max_repair_rounds: "1"
+        stages: final-report
+        min_score: "0"
+        require_acceptance: "false"
+        require_evidence: "false"
+        require_verification: "false"
+        reason: 最终报告未交付
+      routes:
+        pass: end
+        warning: end
+        fail: end
+      position: {x: 1980, y: 200}
+
+    - name: end
+      node_type: end
+      agent: ""
+      skill: ""
+      position: {x: 2020, y: 200}

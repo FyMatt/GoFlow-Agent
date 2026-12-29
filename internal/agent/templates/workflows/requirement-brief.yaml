@@ -1,0 +1,87 @@
+kind: goflow.workflow_template_resource
+version: 2
+min_supported_version: 1
+name: requirement-brief
+title: 模糊需求分析
+description: 将模糊请求收敛为结构化需求契约，不执行任务本身。
+category: planning
+tags: [requirements, intake, planning]
+stages: 4
+graph:
+  name: requirement-brief
+  description: 只读需求分析，输出 RequirementBrief JSON。
+  stages:
+    - name: start
+      node_type: start
+      agent: ""
+      skill: ""
+      next: [analyze]
+      position: {x: 60, y: 200}
+    - name: analyze
+      node_type: skill
+      agent: planner
+      skill: requirement-analysis
+      model:
+        provider: primary
+        max_tokens: 1800
+        temperature: 0.1
+      execution:
+        mode: planning
+        risk_level: low
+        boundary: requirement-brief-readonly
+      params:
+        max_model_calls: "2"
+        max_total_model_calls: "3"
+        max_iterations: "2"
+        require_workspace_mutation: "false"
+        purpose: 直接根据用户请求输出 RequirementBrief；默认不调用工具；缺信息写入 assumptions/unknowns，不要执行任务。
+        output_contract: 只输出一个 JSON 对象，不要 Markdown 代码围栏或解释；字段 intent, goal, deliverables, requirements, constraints, preferences, assumptions, unknowns, clarification_questions, acceptance_criteria, confidence, next_action。
+        tools: file_tools/read_file,file_tools/read_files,file_tools/list_dir,file_tools/search_files
+      input:
+        request: workflow.input
+      outputs:
+        brief: result.output
+        summary: result.summary
+      acceptance_criteria:
+        - name: has-intent
+          ref: result.output
+          contains: intent
+          expected: 输出包含 intent
+        - name: has-acceptance
+          ref: result.output
+          contains: acceptance_criteria
+          expected: 输出包含验收标准
+        - name: has-unknowns
+          ref: result.output
+          contains: unknowns
+          expected: 输出包含未知项
+      artifacts:
+        - name: requirement-brief
+          kind: plan
+          title: RequirementBrief
+          ref: result.output
+          summary: 结构化需求契约。
+      next: [quality]
+      position: {x: 320, y: 200}
+    - name: quality
+      node_type: quality_gate
+      agent: ""
+      skill: ""
+      params:
+        stages: analyze
+        min_score: "70"
+        reason: 需求契约缺少关键字段
+        require_acceptance: "true"
+        require_evidence: "false"
+        allow_unverified: "true"
+        allow_unknown: "true"
+      routes:
+        pass: end
+        warning: end
+        fail: end
+      position: {x: 500, y: 200}
+    - name: end
+      node_type: end
+      agent: ""
+      skill: ""
+      position: {x: 600, y: 200}

@@ -1,0 +1,242 @@
+kind: goflow.workflow_template_resource
+version: 2
+min_supported_version: 1
+name: team-project-delivery
+title: 团队制项目交付
+description: 父工作流只做编排和最终验收；规划、实现、审查、报告由团队子智能体完成，父智能体只读取子智能体的最终结果。
+category: software
+tags: [team, delegation, complex-task, delivery]
+stages: 5
+graph:
+  name: team-project-delivery
+  description: 团队执行 → 父级质量门 → 父级摘要交付；父级不读取子智能体的过程日志。
+  budget:
+    soft_llm_calls: 60
+    hard_llm_calls: 90
+    soft_estimated_cost_cny: 0.50
+    hard_estimated_cost_cny: 0.80
+  stages:
+    - name: start
+      node_type: start
+      agent: ""
+      skill: ""
+      next: [brief]
+    - name: brief
+      node_type: skill
+      agent: planner
+      skill: requirement-analysis
+      model:
+        provider: primary
+        max_tokens: 1600
+        temperature: 0.1
+      execution:
+        mode: planning
+        risk_level: low
+        boundary: development-requirement-brief
+      params:
+        max_model_calls: "2"
+        max_total_model_calls: "3"
+        max_iterations: "2"
+        require_workspace_mutation: "false"
+        purpose: 把用户的开发需求转成结构化开发 brief：技术栈、功能目标、交付物、约束、验收标准、测试策略、视觉/部署要求；默认不调用工具，缺信息写 assumptions/unknowns。
+        output_contract: 只输出 JSON RequirementBrief，字段 intent, goal, deliverables, requirements, constraints, preferences, assumptions, unknowns, acceptance_criteria, test_strategy, visual_required, confidence, next_action。
+        tools: external_tools/task_profile,file_tools/read_file,file_tools/read_files,file_tools/list_dir,file_tools/search_files
+      input:
+        request: workflow.input
+      outputs:
+        brief: result.output
+      acceptance_criteria:
+        - name: has-goal
+          ref: result.output
+          contains: goal
+          expected: 开发 brief 包含目标
+        - name: has-acceptance
+          ref: result.output
+          contains: acceptance_criteria
+          expected: 开发 brief 包含验收标准
+      next: [team]
+      position: {x: 160, y: 200}
+    - name: team
+      node_type: team
+      agent: planner
+      skill: ""
+      params:
+        team: software-task-team
+        execute: "true"
+        approval_preset: software-review
+      input:
+        brief: stages.brief.outputs.brief
+      next: [report]
+    - name: report
+      node_type: skill
+      agent: fixer
+      skill: code-writing
+      params:
+        require_workspace_mutation: "true"
+        acceptance_scope: final
+        tools: file_tools/write_file,file_tools/read_file
+        purpose: 只读取团队子智能体的最终 reporter 结果，生成面向用户的交付摘要；不得读取团队过程日志，不得重新实现或重新审查。
+        output_contract: Emit sections named Team Delivery Summary, Changed Files, Verification Evidence, Residual Risks, and Next Steps. Write the summary to docs/team-delivery.md and read it back. Only summarize the child reporter's final result; do not invent work that is absent there.
+      input:
+        team_report: stages.team__reporter.outputs.summary
+      outputs:
+        report: result.output
+        summary: result.summary
+      acceptance_criteria:
+        - name: has-team-summary
+          ref: result.output
+          contains: Team Delivery Summary
+          expected: parent summary uses only the team reporter result
+        - name: has-next-steps
+          ref: result.output
+          contains: Next Steps
+          expected: parent summary includes next steps
+      artifacts:
+        - name: team-delivery-summary
+          kind: report
+          title: Team delivery summary
+          ref: result.output
+          summary: Parent-only summary of the child reporter result and quality decision.
+      next: [evidence]
+    - name: evidence
+      node_type: skill
+      agent: fixer
+      skill: code-writing
+      params:
+        max_iterations: "3"
+        max_model_calls: "2"
+        max_total_model_calls: "3"
+        require_workspace_mutation: "false"
+        tools: web_tools/browser_snapshot,external_tools/visual_audit,external_tools/visual_evidence_verify,external_tools/dev_environment_check,external_tools/deploy_container,file_tools/write_file,file_tools/read_file,command_tools/start_process,command_tools/process_status,command_tools/run_command
+        purpose: 读取 stages.brief.outputs.brief。若 brief 表明 visual_required=true 或交付物包含 Web UI，则用 browser_snapshot 取证；若出现 ERR_CONNECTION_REFUSED，用 command_tools/start_process 按项目实际启动命令启动服务，等待就绪后重试；若 visual_required=false，不要硬编码 /login，改为验证测试/构建/CLI 产出并写 docs/development-evidence.md。证据必须写回并读回。
+        output_contract: UI 任务写 docs/login-evidence.md（或实际页面证据）并读回，包含 screenshot path、url、captured_at 和 Visual QA；非 UI 任务写 docs/development-evidence.md 并读回，包含测试/构建/CLI 输出和残留风险。无论 UI 还是非 UI，证据必须包含显式 `screenshot` 路径或 `not_applicable` 决策；缺少该决策视为证据不完整。UI 证据必须在 Markdown 报告中使用图片语法嵌入每个截图并附说明，不能只列路径；写完后调用 visual_evidence_verify 校验图片文件存在且可解码。
+      input:
+        request: workflow.input
+        brief: stages.brief.outputs.brief
+      outputs:
+        evidence: result.output
+      acceptance_criteria:
+        - name: has-development-evidence
+          ref: result.output
+          contains: evidence
+          expected: 开发证据包含测试/构建或 UI 截图证据
+        - name: has-screenshot-decision
+          ref: result.output
+          contains: screenshot
+          expected: 证据显式说明截图路径或 not_applicable，禁止静默跳过视觉验收
+      artifacts:
+        - name: login-screenshot-evidence
+          kind: evidence
+          title: Login screenshot evidence
+          ref: result.output
+          summary: Login page screenshot path and URL.
+      next: [visual-route]
+    - name: visual-route
+      node_type: condition
+      agent: ""
+      skill: ""
+      condition: contains(workflow.input, '截图')
+      routes:
+        "false": quality
+        "true": visual-verification
+      position: {x: 420, y: 620}
+    - name: visual-verification
+      node_type: verification
+      agent: fixer
+      skill: code-writing
+      params:
+        report_path: docs/login-evidence.md
+        allow_none: "false"
+      routes:
+        pass: quality
+        fail: evidence
+      position: {x: 520, y: 720}
+    - name: quality
+      node_type: quality_gate
+      agent: ""
+      skill: ""
+      params:
+        stages: report,evidence
+        min_score: "75"
+        require_acceptance: "true"
+        require_evidence: "false"
+        allow_unknown: "true"
+        ignore_exploration_errors: "true"
+        tolerate_retry_errors: "true"
+      routes:
+        pass: render-report
+        warning: end
+        fail: end
+    - name: render-report
+      node_type: skill
+      agent: fixer
+      skill: code-writing
+      params:
+        max_model_calls: "1"
+        max_total_model_calls: "2"
+        max_iterations: "2"
+        require_workspace_mutation: "false"
+        tools: external_tools/render_report_docx,file_tools/read_file
+        purpose: 只调用一次 external_tools/render_report_docx，把 docs/team-delivery.md 转成 docs/team-delivery.docx；不重新分析、不改写内容。
+        output_contract: 返回 render_report_docx 的 output_path、bytes、status；不得声称生成成功而没有工具结果。
+      input:
+        report: stages.report.outputs.report
+      outputs:
+        docx: result.output
+      artifacts:
+        - name: team-delivery-docx
+          kind: report
+          title: 团队交付 DOCX
+          ref: result.tool_results
+          summary: 确定性渲染的 DOCX。
+      acceptance_criteria:
+        - name: has-docx
+          ref: result.tool_results
+          contains: render_report_docx
+          expected: 必须实际生成 DOCX
+      next: [final-quality]
+      position: {x: 720, y: 820}
+    - name: final-quality
+      node_type: quality_gate
+      agent: ""
+      skill: ""
+      params:
+        stages: render-report
+        min_score: "90"
+        require_acceptance: "true"
+        require_evidence: "true"
+      routes:
+        pass: deploy-route
+        warning: deploy-route
+        fail: end
+      position: {x: 780, y: 900}
+    - name: deploy-route
+      node_type: condition
+      agent: ""
+      skill: ""
+      condition: contains(stages.brief.outputs.brief, 'deploy') || contains(stages.brief.outputs.brief, '部署')
+      routes:
+        "false": end
+        "true": deploy
+      position: {x: 620, y: 820}
+    - name: deploy
+      node_type: skill
+      agent: fixer
+      skill: deployment
+      tools: external_tools/deploy_container,file_tools/write_file,file_tools/read_file
+      params:
+        require_workspace_mutation: "false"
+        tools: external_tools/deploy_container,file_tools/write_file
+        purpose: 仅当 brief 明确要求部署时，用 external_tools/deploy_container 部署到已授权 Ubuntu 主机，执行 health check 并写 docs/deploy-evidence.md；不需要部署时由 deploy-route 跳过。
+        output_contract: 记录 host、container、port、health status、访问 URL 和失败日志；部署失败不得写成成功。
+      input:
+        brief: stages.brief.outputs.brief
+        request: workflow.input
+      outputs:
+        deploy: result.output
+      next: [end]
+      position: {x: 720, y: 900}
+    - name: end
+      node_type: end
+      agent: ""
+      skill: ""

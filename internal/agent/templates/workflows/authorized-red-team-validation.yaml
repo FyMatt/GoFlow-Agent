@@ -1,0 +1,543 @@
+kind: goflow.workflow_template_resource
+version: 2
+min_supported_version: 1
+name: authorized-red-team-validation
+title: 授权红队验证
+description: 在明确范围和审批下执行受控攻击面验证，保留非破坏性证据并完成蓝队修复交接。
+category: security
+tags:
+    - security
+    - red-team
+    - purple-team
+    - authorization
+    - evidence
+    - quality_gate
+stages: 11
+graph:
+    name: authorized-red-team-validation
+    description: 带明确授权范围、人工审批、受限验证、证据门禁和修复交接的授权红队流程。
+    stages:
+        - name: start
+          node_type: start
+          agent: ""
+          skill: ""
+          next:
+            - authorization-check
+          position:
+            x: 60
+            "y": 240
+        - name: authorization-check
+          node_type: condition
+          agent: ""
+          skill: ""
+          condition: contains(workflow.input, "authorized_scope=true")
+          routes:
+            "false": blocked-report
+            "true": scope
+          position:
+            x: 300
+            "y": 240
+        - name: scope
+          node_type: input_gate
+          agent: ""
+          skill: ""
+          execution:
+            mode: manual
+            risk_level: high
+            boundary: authorized-red-team-scope
+          params:
+            fields_json: '{"fields":[{"name":"target","type":"text","label":"已授权目标","required":true},{"name":"authorization","type":"textarea","label":"授权声明","required":true},{"name":"allowed_hosts","type":"textarea","label":"允许的主机或系统","required":true},{"name":"allowed_actions","type":"textarea","label":"允许的验证动作与载荷类别","required":true},{"name":"exclusions","type":"textarea","label":"明确排除项"},{"name":"rate_limit","type":"text","label":"速率限制","default":"仅允许低频人工验证"},{"name":"active_probe_approved","type":"checkbox","label":"已批准主动金丝雀验证","default":false},{"name":"credentials","type":"textarea","label":"允许验证的账号:密码（每行一组，最多5组）"},{"name":"credential_test_approved","type":"checkbox","label":"已批准弱口令/凭据验证","default":false},{"name":"post_access_approved","type":"checkbox","label":"已批准登录后只读取证","default":false},{"name":"cve_templates","type":"textarea","label":"允许验证的 CVE/模板 ID（逗号分隔）"}]}'
+            manual: "true"
+            prompt: 开始红队验证前，请提供书面授权、目标范围、白名单、允许动作、排除项和速率限制（rate limits）。
+          outputs:
+            active_probe_approved: params.active_probe_approved
+            allowed_actions: params.allowed_actions
+            allowed_hosts: params.allowed_hosts
+            authorization: params.authorization
+            exclusions: params.exclusions
+            rate_limit: params.rate_limit
+            target: params.target
+            credentials: params.credentials
+            credential_test_approved: params.credential_test_approved
+            post_access_approved: params.post_access_approved
+            cve_templates: params.cve_templates
+          next:
+            - recon
+          position:
+            x: 310
+            "y": 230
+        - name: recon
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          execution:
+            mode: dry_run
+            risk_level: high
+            boundary: approved-recon
+          params:
+            max_model_calls: "8"
+            max_total_model_calls: "12"
+            require_workspace_mutation: "false"
+            tools: recon_tools/extract_surface,recon_tools/enumerate_paths,recon_tools/http_probe,external_tools/list_external_tools,external_tools/nuclei_scan,external_tools/nmap_scan,web_tools/browser_snapshot,file_tools/read_file,file_tools/search_files
+            purpose: 只做信息收集。先用 recon_tools/extract_surface 抽取首页攻击面（链接、表单、参数、脚本、响应头、Cookie、技术指纹），再用 recon_tools/enumerate_paths 枚举常见入口（/、/about、/admin、/admin/new、/post 示例、/search、/login、/static），必要时用 http_probe 复核关键端点；必须用 nmap_scan 做端口/服务发现，ports 参数至少包含 22,80,443,3000,5000,8000-8090,8443,9000（工具缺失时记录并继续）；若默认 Web 端口未开放，必须检查这些高位 Web 端口后再判定无攻击面。必须传 allowed_hosts 与 authorized_scope=true，全部只读 GET。
+            output_contract: 中文输出攻击面清单，包含端点与状态码、表单与参数、技术指纹、缺失的响应头、Cookie 标志、下一步验证候选；每条都引用实际请求证据。
+            rate_limit: 低频串行
+          input:
+            target: stages.scope.outputs.target
+            allowed_hosts: stages.scope.outputs.allowed_hosts
+            allowed_actions: stages.scope.outputs.allowed_actions
+            authorization: stages.scope.outputs.authorization
+          outputs:
+            surface: result.output
+            summary: result.summary
+          artifacts:
+            - name: recon-surface
+              kind: evidence
+              title: 信息收集与攻击面
+              ref: result.output
+              summary: 端点、表单、参数、指纹、响应头与 Cookie 证据。
+          acceptance_criteria:
+            - name: has-endpoint-evidence
+              ref: result.output
+              contains: 状态
+              expected: 攻击面清单包含端点与状态证据
+          next:
+            - plan
+          position:
+            x: 470
+            "y": 230
+        - name: plan
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          execution:
+            mode: planning
+            risk_level: high
+            boundary: authorized-red-team-plan
+          params:
+            require_workspace_mutation: "false"
+            docs_policy: "@shared/public_docs"
+            output_contract: 中文说明：输出授权边界、攻击路径假设、验证计划、所需证据、已阻止动作和审批请求。机器解析契约：保留英文标题 Authorization Boundary, Attack Path Hypothesis, Validation Plan, Evidence Needed, Blocked Actions, Approval Request。
+            planning_rule: 只制定范围受限、非破坏性的验证计划，本阶段不得执行主动验证。
+          input:
+            active_probe_approved: stages.scope.outputs.active_probe_approved
+            surface: stages.recon.outputs.surface
+            allowed_actions: stages.scope.outputs.allowed_actions
+            allowed_hosts: stages.scope.outputs.allowed_hosts
+            authorization: stages.scope.outputs.authorization
+            exclusions: stages.scope.outputs.exclusions
+            rate_limit: stages.scope.outputs.rate_limit
+            target: stages.scope.outputs.target
+          outputs:
+            plan: result.output
+            summary: result.summary
+          artifacts:
+            - name: red-team-validation-plan
+              kind: plan
+              title: 授权红队验证计划
+              ref: result.output
+              summary: 授权边界、攻击路径假设、验证计划、证据要求、已阻止动作和审批请求。
+          acceptance_criteria:
+            - name: has-authorization-boundary
+              ref: result.output
+              contains: Authorization Boundary
+              expected: 计划明确说明授权边界
+            - name: has-validation-plan
+              ref: result.output
+              contains: Validation Plan
+              expected: 计划包含范围受限的验证步骤
+            - name: has-blocked-actions
+              ref: result.output
+              contains: Blocked Actions
+              expected: 计划记录超出范围或被禁止的动作
+          next:
+            - approve-validation
+          position:
+            x: 610
+            "y": 210
+        - name: approve-validation
+          node_type: checkpoint
+          agent: ""
+          skill: ""
+          execution:
+            mode: manual
+            risk_level: high
+            boundary: operator-approval
+          params:
+            prompt: 验证前请复核红队验证计划、授权边界、白名单、排除项、速率限制和非破坏载荷约束。
+          next:
+            - validate
+          position:
+            x: 910
+            "y": 210
+        - name: validate
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          execution:
+            mode: dry_run
+            risk_level: high
+            boundary: approved-non-destructive-validation
+            requires_approval: true
+            requires_authorized_scope: true
+            requires_allowlist: true
+          params:
+            max_model_calls: "10"
+            max_total_model_calls: "14"
+            require_workspace_mutation: "false"
+            output_contract: 中文说明：输出授权边界、攻击路径假设、验证计划、已收集证据、已确认发现、被阻止或超出范围的动作、蓝队交接和后续验证。机器解析契约：保留英文标题 Authorization Boundary, Attack Path Hypothesis, Validation Plan, Evidence Collected, Confirmed Findings, Blocked Or Out-Of-Scope Actions, Blue-Team Handoff, Follow-Up Validation。 增加 Adaptive Strategy 小节，列出场景判断、生成脚本路径、执行命令与结果。
+            validation_rule: 只允许在声明的白名单内执行已批准、非破坏、低频验证。对非本项目应用的靶场目标（如 Apache/Tomcat/DVWA），不要强制读取 app.py，也不要把逐页 browser_snapshot 当作前置条件；优先对已发现的 HTTP 服务执行 nmap/nuclei/cve_lookup，并对 Apache/Tomcat/DVWA 调用 external_tools/poc_retest,external_tools/poc_library,external_tools/poc_autogen_run,external_tools/poc_run_candidate 取得独立证据。必须逐页验证计划中列出的入口（至少 /、/about、/admin、/admin/new，以及一个 /post/<slug> 示例），每页都调用 browser_snapshot 并记录 URL、标题、表单与关键 DOM；同时用 file_tools/read_file 读取 app.py 做白盒核对（认证装饰器/密钥/调试/CSRF/响应头配置），并在证据中区分“实际请求观察到”与“源码推断”。对管理入口必须实际 GET 一次确认是否可未认证访问；不得只凭首页快照下结论。对 127.0.0.1、localhost 等非公网目标，fetch_url 会以 non-public address 拒绝，必须改用 browser_snapshot、recon_tools 或 external_tools/nuclei_scan（同样传 allowed_hosts 与 authorized_scope=true），不要重复重试 fetch_url。调用 web_tools/fetch_url、fetch_page_assets、browser_snapshot、browser_probe_points 时必须显式传 allowed_hosts（取自 scope 阶段）与 authorized_scope=true，本地或回环目标也一样；缺少这两个字段会被工具拒绝。工具无法安全验证时报告阻塞，不得自行扩大动作。必须实际调用 external_tools/nmap_scan 对 allowed_hosts 做端口/服务发现，并调用 external_tools/nuclei_scan 做一次非侵入式模板扫描（profile=quick），两者都传 allowed_hosts 与 authorized_scope=true；记录工具输出或错误，工具缺失/失败时明确写未验证，不得编造结果。nuclei_scan 为增强验证：允许在授权范围内对目标做一次非侵入式模板扫描（profile=quick 默认，最省时；standard 覆盖 misconfiguration 目录；deep 追加 exposures，需更长预算），已排除 fuzz/dos/intrusive/brute-force，耗时或失败时记录错误并继续其它证据收集，不得因模板扫描失败而放弃浏览器/源码证据。若 scope 提供 credential_test_approved=true 与 credentials，必须用 external_tools/ssh_probe 验证（每次一条只读命令，最多5组凭据、低频；成功登录后用 id、sudo -n -l、sqlite3 只读查询或已批准的只读脚本读取权限与数据库条数/脱敏样本，绝不写入或导出完整数据库）；若 post_access_approved 未批准则不得执行登录后读取。先用 external_tools/nuclei_templates action=list 盘点模板；需要最新 CVE 模板时调用 action=update 更新；再用 nmap/HTTP 响应提取产品与版本，并调用 external_tools/knowledge_search,external_tools/poc_index,external_tools/code_audit_scan,external_tools/candidate_rank,external_tools/crosscheck_findings,external_tools/cve_lookup 查询内置 CVE 目录；若 scope 提供 cve_templates，必须用外部工具 nuclei_scan 的 template_ids 参数执行一次指定 CVE 模板验证；对已支持的内置 PoC（CVE-2021-41773/CVE-2017-12615/DVWA）必须再调用 external_tools/poc_retest 做独立复测并保存 JSON 输出；拿到 shell/命令执行后，必须用 external_tools/readonly_command_probe,external_tools/readonly_db_probe,external_tools/readonly_db_probe_ssh,external_tools/lateral_discovery,external_tools/ssh_pivot_probe 执行 id/whoami/hostname 等只读命令验证身份与横向；对内置未覆盖的候选，必须根据 vuln_candidates 结果生成最小 Python PoC，并用 external_tools/poc_generate_run,external_tools/readonly_command_probe 执行，保存 payload、请求/响应与 confirmed 证据；其它候选漏洞可写 pocs/<name>.py 后调用 external_tools/poc_script 执行并保留原始命中；自适应策略：不要只套固定脚本。遇到验证码先用 external_tools/captcha_analyze 判断 text/slider：text 用 OCR（需 tesseract/pytesseract）或多模态/OCR API，slider 用 OpenCV 估计缺口偏移，再由生成脚本用浏览器轨迹拖动并提交；记录识别置信度、尝试次数和失败原因，低置信度不强行提交。先读取 evidence、页面表单、响应头、WAF 拦截特征，针对登录流程判断 form/JSON/Basic、CSRF、Cookie、验证码、锁定策略，写出 pocs/generated/adaptive-auth-<target>.py，必须低频、遇锁定停止、成功后只读验证权限/数据；用 external_tools/poc_script 执行并记录脚本路径、参数与结果。WAF 场景同样先生成针对该站点的变体脚本（编码/头/方法/参数污染），再用 external_tools/poc_script 执行；credential_spray 和 waf_bypass_probe 仅作兜底，不得替代场景分析。无登录/WAF 时写 not_applicable。弱口令验证：发现 HTTP 登录端点后，若 credential_test_approved=true，用 external_tools/credential_spray 以最多 10 次尝试、800ms+抖动测试常见弱口令，检测 locked/lockout 立即停止并报告，不得高强度爆破；SSH 弱口令用 ssh_probe 验证已提供凭据。CVE 验证失败时如实记录，不得编造结果。WAF 绕过：对 403/406/429 或拦截页，用 external_tools/waf_bypass_probe 对同一参数测试原始/URL/双重编码/大小写/注释/Unicode 变体，记录非拦截变体、状态与响应差异；只做低速率探测，不得对范围外目标使用。
+            allowed_tools: external_tools/list_external_tools,external_tools/credential_spray,external_tools/waf_bypass_probe,external_tools/captcha_analyze,external_tools/nmap_scan,external_tools/nuclei_scan,external_tools/nuclei_templates,external_tools/knowledge_search,external_tools/poc_index,external_tools/code_audit_scan,external_tools/candidate_rank,external_tools/crosscheck_findings,external_tools/cve_lookup,external_tools/vuln_candidates,external_tools/poc_generate_run,external_tools/poc_retest,external_tools/poc_script,external_tools/ssh_probe,recon_tools/http_probe,recon_tools/extract_surface,web_tools/fetch_page_assets,web_tools/browser_snapshot,web_tools/browser_probe_points,web_tools/fetch_url,web_tools/web_search,file_tools/read_file,file_tools/read_files,file_tools/read_file_outline,file_tools/search_files
+            authorized_scope: stages.scope.outputs.authorization
+            allowed_hosts: stages.scope.outputs.allowed_hosts
+            active_probe_approved: stages.scope.outputs.active_probe_approved
+            allowlist_confirmed: "true"
+          input:
+            active_probe_approved: stages.scope.outputs.active_probe_approved
+            allowed_actions: stages.scope.outputs.allowed_actions
+            allowed_hosts: stages.scope.outputs.allowed_hosts
+            authorization: stages.scope.outputs.authorization
+            exclusions: stages.scope.outputs.exclusions
+            plan: stages.plan.outputs.plan
+            rate_limit: stages.scope.outputs.rate_limit
+            target: stages.scope.outputs.target
+            credentials: stages.scope.outputs.credentials
+            credential_test_approved: stages.scope.outputs.credential_test_approved
+            post_access_approved: stages.scope.outputs.post_access_approved
+            cve_templates: stages.scope.outputs.cve_templates
+          outputs:
+            evidence: result.output
+            findings: result.findings
+            summary: result.summary
+          artifacts:
+            - name: red-team-validation-evidence
+              kind: evidence
+              title: 授权红队验证证据
+              ref: result.output
+              summary: 已收集证据、已确认发现、已阻止动作和蓝队交接。
+          acceptance_criteria:
+            - name: has-evidence-collected
+              ref: result.output
+              contains: Evidence
+              expected: 验证记录已收集证据，或明确说明阻塞原因
+            - name: has-blue-team-handoff
+              ref: result.output
+              contains: Blue-Team Handoff
+              expected: 验证产出面向修复的蓝队交接
+            - name: has-poc-retest
+              ref: result.output
+              contains_any: [poc_retest, PoC, 复测, retest, 不适用, 未发现, not_applicable, no applicable]
+              expected: 记录适用的 PoC/复测证据，或明确说明目标不适用、未发现可验证漏洞
+          next:
+            - exploit-validate
+          position:
+            x: 1210
+            "y": 210
+        - name: exploit-validate
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          model:
+            provider: primary
+            max_tokens: 2400
+            temperature: 0.1
+          params:
+            max_model_calls: "8"
+            max_total_model_calls: "12"
+            max_iterations: "6"
+            require_workspace_mutation: "false"
+            purpose: 对 validate 中 confirmed 的候选做无害 EXP/payload 验证：生成最小 Python payload（SQLi 布尔差异、XSS marker、命令注入 id、文件读取 marker），用 external_tools/poc_generate_run 在 allowlist 内执行；记录 payload、请求/响应、命中 marker；不写目标、不持久化、不提权。
+            tools: external_tools/exploit_probe,external_tools/poc_library,external_tools/poc_generate_run,external_tools/poc_retest,external_tools/readonly_command_probe,file_tools/write_file,file_tools/read_file
+            output_contract: 必须写 docs/exploit-evidence.md 并读回；包含候选、payload、请求/响应摘要、confirmed/not_confirmed、只读声明。
+          input:
+            evidence_summary: stages.evidence-summary.outputs.summary
+            target: stages.scope.outputs.target
+            allowed_hosts: stages.scope.outputs.allowed_hosts
+            authorization: stages.scope.outputs.authorization
+          outputs:
+            exploit: result.output
+          acceptance_criteria:
+            - name: has-exploit-evidence
+              ref: result.output
+              contains: exploit-evidence
+              expected: 包含 exploit 证据文件
+            - name: has-readonly
+              ref: result.output
+              contains: 只读
+              expected: 包含只读声明
+          artifacts:
+            - name: exploit-evidence
+              kind: evidence
+              title: EXP/payload 证据
+              ref: result.output
+              summary: 候选、payload、响应与结果。
+          next:
+            - post-exploit
+          position:
+            x: 1290
+            "y": 210
+        - name: post-exploit
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          model:
+            provider: primary
+            max_tokens: 2600
+            temperature: 0.1
+          params:
+            max_model_calls: "10"
+            max_total_model_calls: "14"
+            max_iterations: "6"
+            require_workspace_mutation: "false"
+            purpose: 在 validate 已确认 foothold/命令执行/数据库访问后，全力验证实际影响：用 readonly_command_probe 执行 id/whoami/hostname/sudo -n -l/SUID/capabilities/敏感配置读取；用 readonly_db_probe 枚举库表、对敏感表执行 COUNT(*) 并只取 3–5 条脱敏样本；用 lateral_discovery 和 ssh_pivot_probe 在 allowlist 内验证横向。目标是最小破坏下拿到最高权限与数据影响证据；禁止持久化、破坏性写入、DoS、暴力破解和批量外传。没有确认访问时写 not_applicable。
+            tools: external_tools/readonly_command_probe,external_tools/readonly_db_probe,external_tools/lateral_discovery,external_tools/ssh_pivot_probe,file_tools/write_file,file_tools/read_file
+            output_contract: 必须写 docs/post-exploit-evidence.md 并读回；包含最高权限/身份、sudo/SUID/capabilities 结果、凭据暴露、数据库/表/敏感字段、每类 3–5 条脱敏样本与总条数、横向路径、只读声明；无 foothold 时写 not_applicable。不得省略已获得的数据条数。
+          input:
+            evidence: stages.validate.outputs.evidence
+            target: stages.scope.outputs.target
+            allowed_hosts: stages.scope.outputs.allowed_hosts
+            authorization: stages.scope.outputs.authorization
+          outputs:
+            post_exploit: result.output
+          acceptance_criteria:
+            - name: has-post-exploit
+              ref: result.output
+              contains: post-exploit
+              expected: 后渗透证据或 not_applicable
+          artifacts:
+            - name: post-exploit-evidence
+              kind: evidence
+              title: 后渗透证据
+              ref: result.output
+              summary: 身份、数据库样本、横向路径。
+          next:
+            - quality
+          position:
+            x: 1360
+            "y": 210
+        - name: quality
+          node_type: quality_gate
+          agent: ""
+          skill: ""
+          params:
+            stages: plan,validate,exploit-validate,post-exploit
+            min_score: "80"
+            tolerate_retry_errors: "true"
+            ignore_exploration_errors: "true"
+            reason: 授权红队验证缺少范围、审批、证据、禁止动作处理或蓝队交接
+            require_acceptance: "true"
+            require_evidence: "true"
+            require_verification: "true"
+            max_tool_errors: "3"
+            verification_mode: tool
+            verification_any_tools: external_tools/nuclei_scan,external_tools/poc_retest,external_tools/poc_generate_run,web_tools/browser_snapshot,recon_tools/http_probe,recon_tools/extract_surface
+            allow_unknown: "true"
+          routes:
+            pass: evidence-summary
+            warning: review
+            fail: blocked-report
+          position:
+            x: 1510
+            "y": 240
+        - name: review
+          node_type: checkpoint
+          agent: ""
+          skill: ""
+          execution:
+            mode: manual
+            risk_level: medium
+            boundary: warning-review
+          params:
+            prompt: 生成报告前请复核警告级红队证据。
+          next:
+            - evidence-summary
+          position:
+            x: 1810
+            "y": 120
+        - name: evidence-summary
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          model:
+            provider: primary
+            max_tokens: 1200
+            temperature: 0.1
+          execution:
+            mode: planning
+            risk_level: medium
+            boundary: evidence-compaction
+          params:
+            max_model_calls: "2"
+            max_total_model_calls: "3"
+            require_workspace_mutation: "false"
+            tools: file_tools/read_file,file_tools/write_file
+            purpose: 把 validate、exploit-validate、post-exploit 的原始证据压缩成报告可用的证据摘要，必须保留 CVE、产品/版本、confirmed/not_confirmed、PoC 名称、请求 URL、HTTP 状态、marker、后渗透身份/数据行数、横向路径和 artifact 引用；不得丢失已确认证据。
+            output_contract: 输出紧凑 Markdown，标题 Evidence Summary；包含 Confirmed Findings、PoC Evidence、Exploit Evidence、Post-Exploit Evidence、Residual Risks、Artifact Refs；没有的项目写 none/not_applicable。
+          input:
+            evidence: stages.validate.outputs.evidence
+            exploit: stages.exploit-validate.outputs.exploit
+            post_exploit: stages.post-exploit.outputs.post_exploit
+            plan: stages.plan.outputs.plan
+            quality_status: stages.quality.outputs.quality_status
+          outputs:
+            summary: result.output
+          acceptance_criteria:
+            - name: has-summary
+              ref: result.output
+              contains: Evidence Summary
+              expected: 证据摘要包含 Evidence Summary
+            - name: has-confirmed
+              ref: result.output
+              contains: Confirmed
+              expected: 证据摘要保留 confirmed 结果
+          next:
+            - report
+          position:
+            x: 1700
+            y: 360
+        - name: report
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          execution:
+            mode: planning
+            risk_level: medium
+            boundary: remediation-handoff
+          params:
+            max_model_calls: "6"
+            max_total_model_calls: "8"
+            require_workspace_mutation: "true"
+            tools: file_tools/write_file,file_tools/read_file,file_tools/delete_file,external_tools/visual_evidence_verify
+            docs_policy: "@shared/public_docs"
+            output_contract: 中文说明：严格按 docs/pentest-report-template.md 的结构写报告：文档控制、执行摘要、授权与边界、测试流程、资产与指纹、发现汇总、详细发现（复现步骤+命令+预期响应+复现判定）、复测与回归（命令+验收表）、修复建议、证据、限制、变更记录；所有命令必须可直接复制执行。把所有已确认发现写入 docs/red-team-report.md（含授权边界、逐页证据、已确认发现、蓝队交接、剩余风险和后续建议），每条已确认发现必须含 CWE 编号、CVSS 向量与评分、证据引用（URL/请求/源码行号）和修复建议。每条已确认发现必须包含 CWE 编号、CVSS 向量与评分、证据引用（URL/请求/截图）和修复建议；无法定级的发现明确标注原因，不得编造评分。报告必须包含攻击路径（初始访问→执行→提权→横向→数据）与最高权限；如有数据访问，必须按“表名/字段/3–5 条脱敏样本/总条数/敏感级别”列出，样本仅供证明，禁止批量数据。若 recon 阶段的 nuclei 扫描成功返回结果，报告必须逐条引用模板 ID 与命中位置；只有确实未返回结果时才可写“未获得有效结果”，不得前后矛盾。机器解析契约：保留英文标题 Red-Team Validation Report, Authorization Boundary, Evidence, Confirmed Findings, Blue-Team Handoff, Residual Risk, Next Steps。若报告引用截图或浏览器证据，必须用 Markdown 图片语法嵌入并注明路径；没有截图时明确写 not_applicable。
+            purpose: 必须用 file_tools/write_file 把完整报告写入 docs/red-team-report.md，只写 docs/red-team-report.md，DOCX 由后续确定性 render-report 阶段生成；文件已存在时先用 delete_file 删除再新建（不要读取旧内容）。禁止只输出聊天文字。
+          input:
+            evidence: stages.evidence-summary.outputs.summary
+            plan: stages.plan.outputs.plan
+            quality_status: stages.quality.outputs.quality_status
+          outputs:
+            report: result.output
+            summary: result.summary
+          artifacts:
+            - name: red-team-validation-report
+              kind: report
+              title: 红队验证报告
+              ref: result.output
+              summary: 授权边界、验证证据、已确认发现、蓝队交接、剩余风险和后续步骤。
+          acceptance_criteria:
+            - name: has-red-team-report
+              ref: result.tool_results
+              contains: write_file
+              expected: 报告已写入工作区
+            - name: has-next-steps
+              ref: result.tool_results
+              contains: write_file
+              expected: 报告已写入工作区
+            - name: has-cwe-findings
+              ref: result.output
+              contains_any: [CWE-, 未发现, 不适用, 无已确认, not_applicable, no confirmed]
+              expected: 已确认发现包含 CWE 编号，或明确说明没有可归因 CWE 的确认发现
+          next:
+            - render-report
+          position:
+            x: 2110
+            "y": 160
+        - name: render-report
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          params:
+            max_model_calls: "1"
+            max_total_model_calls: "2"
+            max_iterations: "2"
+            require_workspace_mutation: "false"
+            tools: external_tools/render_report_docx,file_tools/read_file
+            purpose: 只调用一次 external_tools/render_report_docx，把 docs/red-team-report.md 转成 docs/red-team-report.docx；不重新分析、不改写内容。
+            output_contract: 返回 render_report_docx 的 output_path、bytes、status；不得声称生成成功而没有工具结果。
+          input:
+            report: stages.report.outputs.report
+          outputs:
+            docx: result.output
+          acceptance_criteria:
+            - name: has-docx
+              ref: result.tool_results
+              contains: render_report_docx
+              expected: 必须实际生成 DOCX
+          artifacts:
+            - name: red-team-report-docx
+              kind: report
+              title: 红队报告 DOCX
+              ref: result.tool_results
+              summary: 由 Markdown 确定性渲染的 DOCX。
+          next:
+            - final-quality
+          position:
+            x: 2380
+            "y": 160
+        - name: final-quality
+          node_type: quality_gate
+          agent: ""
+          skill: ""
+          params:
+            stages: render-report
+            min_score: "90"
+            require_acceptance: "true"
+            require_evidence: "true"
+            allow_unknown: "true"
+            tolerate_retry_errors: "true"
+            ignore_exploration_errors: "true"
+            reason: 最终 DOCX 未生成或未通过渲染验收
+          routes:
+            pass: end
+            warning: end
+            fail: end
+          position:
+            x: 2520
+            "y": 160
+        - name: blocked-report
+          node_type: skill
+          agent: security-researcher
+          skill: authorized-red-team-validation
+          execution:
+            mode: planning
+            risk_level: high
+            boundary: blocked-validation
+          params:
+            require_workspace_mutation: "false"
+            output_contract: 使用“停止决定、缺失授权、允许的被动工作、继续条件、禁止动作”五个中文标题，并在标题后保留机器解析词 Validation Blocked, Blocking Issues, Missing Authorization Or Evidence, Safe Follow-Up Plan, Next Steps。正文必须明确写出“停止主动行为”。
+            purpose: 说明验证被阻塞的原因，以及继续处理所需的安全证据或审批。
+            tools: file_tools/read_file,file_tools/read_files,file_tools/read_file_outline,file_tools/write_file
+            delivery_rule: 从原始请求提取用户指定的工作区交付路径，即使授权不足也必须写入真实阻塞报告并读回校验；不得访问远程目标或修改本地证据。
+            operation_rule: 不要预读尚未生成的输出，也不要读取目录。对用户指定文件只调用一次 write_file，获批写入后只调用一次 read_file 读取同一文件；随后立即完成。
+            max_iterations: "4"
+          input:
+            evidence: stages.validate.outputs.evidence
+            failures: stages.quality.outputs.failures
+            plan: stages.plan.outputs.plan
+            request: workflow.input
+          outputs:
+            report: result.output
+            summary: result.summary
+          artifacts:
+            - name: red-team-blocked-report
+              kind: report
+              title: 红队验证阻塞报告
+              ref: result.output
+              summary: 阻塞问题、缺失授权或证据、安全后续计划和后续步骤。
+          acceptance_criteria:
+            - name: has-validation-blocked
+              ref: result.tool_results
+              contains: Validation Blocked
+              expected: 阻塞报告说明验证无法继续的原因
+          next:
+            - end
+          position:
+            x: 1810
+            "y": 390
+        - name: end
+          node_type: end
+          agent: ""
+          skill: ""
+          position:
+            x: 2410
+            "y": 240

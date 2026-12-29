@@ -1,0 +1,86 @@
+kind: goflow.workflow_template_resource
+version: 2
+min_supported_version: 1
+name: subworkflow-project-delivery
+title: 父子工作流项目交付
+description: 父工作流只编排子工作流；实现与验证由独立子工作流运行，父级只读取子工作流的最终摘要并做最终交付。
+category: software
+tags: [team, sub-workflow, complex-task, delivery]
+stages: 4
+graph:
+  name: subworkflow-project-delivery
+  description: 子工作流执行 → 父级只读子最终摘要 → 父级质量门。
+  budget:
+    soft_llm_calls: 60
+    hard_llm_calls: 90
+    soft_estimated_cost_cny: 0.50
+    hard_estimated_cost_cny: 0.80
+  stages:
+    - name: start
+      node_type: start
+      agent: ""
+      skill: ""
+      next: [delivery]
+    - name: delivery
+      node_type: sub_workflow
+      agent: ""
+      skill: ""
+      params:
+        workflow: plan-fix-audit
+        request: workflow.input
+      outputs:
+        summary: summary
+        status: status
+        sub_run_id: sub_run_id
+      next: [report]
+    - name: report
+      node_type: skill
+      agent: fixer
+      skill: code-writing
+      params:
+        require_workspace_mutation: "true"
+        acceptance_scope: final
+        tools: file_tools/write_file,file_tools/read_file
+        purpose: 只读取子工作流的最终摘要、状态和子运行 ID，生成父级交付摘要；不读取子工作流阶段日志、工具输出或实现细节，也不重新实现或重新验证。
+        output_contract: Emit sections named Child Delivery Summary, Child Run, Verification Evidence, Residual Risks, and Next Steps. Write the summary to docs/subworkflow-delivery.md and read it back. Only restate the child final summary; do not invent work absent from it.
+      input:
+        child_summary: stages.delivery.outputs.summary
+        child_status: stages.delivery.outputs.status
+        child_run_id: stages.delivery.outputs.sub_run_id
+      outputs:
+        report: result.output
+        summary: result.summary
+      acceptance_criteria:
+        - name: has-child-summary
+          ref: result.output
+          contains: Child Delivery Summary
+          expected: parent summary uses only child final summary
+        - name: has-next-steps
+          ref: result.output
+          contains: Next Steps
+          expected: parent summary includes next steps
+      artifacts:
+        - name: subworkflow-delivery-summary
+          kind: report
+          title: Sub-workflow delivery summary
+          ref: result.output
+          summary: Parent-only summary of the child workflow final result.
+      next: [quality]
+    - name: quality
+      node_type: quality_gate
+      agent: ""
+      skill: ""
+      params:
+        stages: report
+        min_score: "70"
+        require_acceptance: "true"
+        require_evidence: "false"
+        allow_unknown: "true"
+      routes:
+        pass: end
+        warning: end
+        fail: end
+    - name: end
+      node_type: end
+      agent: ""
+      skill: ""

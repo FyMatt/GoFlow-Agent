@@ -1,0 +1,64 @@
+# Loaded automatically from configs/mcp_servers/*.yaml.
+# 通过 GOFLOW_EXTERNAL_TOOLS 指定外部工具路径，例如：
+#   nuclei=D:\Software\Work\Nuclei\nuclei.exe;nmap=C:\Tools\nmap\nmap.exe
+mcp_servers:
+  - name: external_tools
+    command: go
+    args:
+      - run
+      - ./mcp_servers/external_tools
+    enabled: true
+    timeout: 6m
+    workdir: ..
+    env_allowlist:
+      - HTTP_PROXY
+      - HTTPS_PROXY
+      - ALL_PROXY
+      - NO_PROXY
+      - http_proxy
+      - https_proxy
+      - all_proxy
+      - no_proxy
+      - windir
+      - USERNAME
+      - ProgramData
+      - ALLUSERSPROFILE
+      - HOMEDRIVE
+      - HOMEPATH
+      - NUMBER_OF_PROCESSORS
+      - PROCESSOR_ARCHITECTURE
+      - PROCESSOR_IDENTIFIER
+      - OS
+      - PATHEXT
+      - ComSpec
+      - SystemDrive
+      - PROGRAMFILES
+      - PROGRAMFILES(X86)
+      - ProgramW6432
+      - PATH
+      - SystemRoot
+      - USERPROFILE
+      - LOCALAPPDATA
+      - APPDATA
+      - TEMP
+      - TMP
+      - GOPATH
+      - GOCACHE
+      - GOMODCACHE
+      - GOFLAGS
+      - GOFLOW_EXTERNAL_TOOLS
+      - GOFLOW_NUCLEI_TEMPLATES
+      - GOFLOW_NUCLEI_AUTO_UPDATE_INTERVAL
+      - GOFLOW_NUCLEI_TEMPLATE_DIRS
+      - GOFLOW_NUCLEI_TEMPLATE_FILES
+      - GOFLOW_KALI_DISTRO
+      - GOFLOW_PYTHON
+    inherit_env: true
+    isolation: auto
+    restart_limit: 3
+    cooldown: 10s
+    max_concurrent_calls: 1
+    allowed_commands:
+      - go
+    max_request_bytes: 65536
+    max_response_bytes: 1048576

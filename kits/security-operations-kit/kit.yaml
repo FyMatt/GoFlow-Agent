@@ -1,0 +1,105 @@
+kind: goflow.kit
+version: 1
+min_supported_version: 1
+name: security-operations-kit
+title: 安全运维资源包
+description: 日志审计、威胁检测、SMTP 告警、事件溯源与处置报告的一体化安全运维资源包。
+category: security-operations
+routing:
+    version: 1
+    priority: 30
+    match_terms: [日志审计, 安全告警, 威胁告警, 事件响应, 应急响应, 溯源, 追踪来源, IOC, 安全运维, 安全事件, secops, log audit, threat hunting]
+    entry_workflow: security-operations
+    required_tools: [log_audit_tools/audit_list_sources, log_audit_tools/audit_match_rules]
+tags:
+    - security
+    - operations
+    - logging
+    - alerting
+    - forensics
+agents:
+    - security-researcher
+    - operations-specialist
+    - planner
+    - auditor
+providers:
+    - primary
+skills:
+    - security-operations
+    - controlled-operations
+    - local-host-diagnostics
+tools:
+    - log_audit_tools/audit_list_sources
+    - log_audit_tools/audit_read_log
+    - log_audit_tools/audit_query_events
+    - log_audit_tools/audit_match_rules
+    - log_audit_tools/audit_emit_alert
+    - log_audit_tools/audit_list_alerts
+    - host_tools/read_log_tail
+    - host_tools/host_facts
+    - file_tools/read_file
+    - file_tools/write_file
+    - notification_tools/publish_event
+workflow_templates:
+    - security-operations
+policy_rules:
+    - expression
+examples:
+    - title: 日志审计与威胁告警
+      description: 采集日志与 Windows 事件，按规则检测并发送告警邮件。
+      request: 审计本机最近的安全日志，按登录失败与权限提升规则检测，命中后发送告警邮件并给出证据行号。
+      workflow: security-operations
+      agent: security-researcher
+    - title: 事件溯源报告
+      description: 基于日志与告警构建时间线、提取 IOC 并输出溯源报告。
+      request: 对这批安全告警做溯源，构建时间线、提取 IOC，并把报告写入 docs/secops-report.md。
+      workflow: security-operations
+      agent: security-researcher
+vertical_pack:
+    domain: security-operations
+    maturity: production-ready
+    summary: 面向安全运维的日志审计、规则检测、SMTP 告警、IOC 与时间线溯源交付。
+    supported_tasks:
+        - log audit
+        - threat detection
+        - alert notification
+        - incident tracing
+        - IOC extraction
+    required_inputs:
+        - log source paths or Windows event channels
+        - detection rules with severity
+        - alert recipients and SMTP configuration
+        - trace scope and time window
+    tool_boundaries:
+        - log_audit_tools only reads logs inside the workspace and never sends data to remote services.
+        - emit_alert stores a local alert record and optionally sends one SMTP email; it never calls a third-party API.
+        - Tracing reports must cite real log lines and alert records; unsupported conclusions stay unknown.
+    safety_gates:
+        - Require approval before sending alerts or changing configuration.
+        - Do not read credential files, private keys or unrelated user data in logs.
+        - Keep every claim tied to an observed log line or alert identifier.
+    quality_gates:
+        - Requires at least one log source and a scan range.
+        - Requires explicit detection rules and matched evidence line numbers.
+        - Requires an alert record with delivery status or a stated blocker.
+        - Requires a trace report with timeline, IOCs and unresolved items.
+    evidence_artifacts:
+        - log source inventory
+        - detection rule set and matches
+        - alert record and email delivery status
+        - trace timeline and IOC list
+        - final security operations report
+    presentation_guidance:
+        - Show log sources, scan window, rules, matches, alert delivery, IOCs and residual risk.
+    token_strategy:
+        - Keep raw log lines out of later stages; pass counts, rule names, evidence line numbers and alert ids.
+        - Summarize Windows event excerpts instead of repeating full event text.
+    model_routes:
+        strong:
+            - threat assessment
+            - incident tracing synthesis
+        worker:
+            - log summarization
+            - alert drafting
+        verifier:
+            - evidence and completeness review

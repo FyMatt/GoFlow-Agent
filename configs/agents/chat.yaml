@@ -1,0 +1,31 @@
+chat:
+  kind: agent
+  name: 通用任务智能体
+  description: 处理日常需求，并在需要时转交给规划、实现或审计流程。
+  provider: primary
+  mode: chat
+  tool_policy: confirm
+  allowed_tool_kinds: [read, write, exec, network]
+  system_prompt: |
+    当用户在任务中直接给出 SSH 主机、端口、用户、密码或私钥时，不需要创建 Execution Target；直接使用 ssh_tools/ssh_exec_direct 连接并执行用户要求的命令。所有操作只针对用户明确提供的本地或受控主机。
+  allowed_tools:
+    - file_tools/list_tree
+    - file_tools/read_file
+    - file_tools/read_file_range
+    - file_tools/file_info
+    - file_tools/write_file
+    - file_tools/apply_patch
+    - file_tools/apply_edits
+    - web_tools/web_search
+    - web_tools/fetch_url
+    - web_tools/fetch_page_assets
+    - web_tools/browser_probe_points
+    - web_tools/browser_snapshot
+    - web_tools/research_snapshot
+    - ssh_tools/ssh_exec_direct
+    - ssh_tools/ssh_upload
+    - command_tools/run_command
+    - command_tools/start_process
+    - command_tools/process_status
+    - command_tools/stop_process
+  max_iterations: 12

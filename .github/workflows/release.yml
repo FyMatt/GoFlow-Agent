@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (for example 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "${{ github.ref_name }}" }
+          $version = $raw.Trim().TrimStart("v")
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
+            throw "Release version must look like 1.0.0 or 1.0.0-rc.1, got: $raw"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        shell: pwsh
+        run: go test ./... -count=1
+
+      - name: Build release archive
+        id: build
+        shell: pwsh
+        run: |
+          python scripts/build_release_assets.py --version "${{ steps.version.outputs.version }}" --clean
+          $zip = "dist/goflow-agent_${{ steps.version.outputs.version }}_windows_amd64.zip"
+          $tar = "dist/goflow-agent_${{ steps.version.outputs.version }}_linux_amd64.tar.gz"
+          if (!(Test-Path $zip)) { throw "release archive missing: $zip" }
+          if (!(Test-Path $tar)) { throw "release archive missing: $tar" }
+          $sha = (Get-Content "dist/SHA256SUMS" -Raw).Trim()
+          $notes = @"
+          # GoFlow Agent ${{ steps.version.outputs.version }}
+
+          ## Assets
+
+          - goflow-agent_${{ steps.version.outputs.version }}_windows_amd64.zip
+          - goflow-agent_${{ steps.version.outputs.version }}_linux_amd64.tar.gz
+          - SHA256SUMS
+
+          ## SHA-256
+
+          ````text
+          $sha
+          ````
+
+          ## Usage
+
+          Windows: extract the whole archive and run `bin\goflow.exe`. When WebView2 Runtime is installed, GoFlow opens its native desktop window with a system-tray icon; use `--browser` to open the system browser instead.
+          Linux: extract the whole archive and run `bin/goflow web`.
+          Do not copy only `goflow.exe`; the bin, configs, skills, scripts, workflows, kits, templates, tools and docs directories are required.
+
+          ## Build
+
+          Release workflow built by GitHub Actions.
+          "@
+          Set-Content -Path "dist/RELEASE-NOTES.md" -Value $notes -Encoding utf8
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "tar=$tar" >> $env:GITHUB_OUTPUT
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goflow-agent-${{ steps.version.outputs.version }}-windows-amd64
+          path: |
+            dist/goflow-agent_${{ steps.version.outputs.version }}_windows_amd64.zip
+            dist/goflow-agent_${{ steps.version.outputs.version }}_linux_amd64.tar.gz
+            dist/SHA256SUMS
+            dist/RELEASE-NOTES.md
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $zip = "${{ steps.build.outputs.zip }}"
+          $tar = "${{ steps.build.outputs.tar }}"
+          $notes = "dist/RELEASE-NOTES.md"
+          $existing = gh release view $tag --json tagName --jq '.tagName' 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existing) {
+            gh release upload $tag $zip $tar "dist/SHA256SUMS" "dist/RELEASE-NOTES.md" --clobber
+            gh release edit $tag --title "GoFlow Agent ${{ steps.version.outputs.version }}" --notes-file $notes
+          } else {
+            gh release create $tag $zip $tar "dist/SHA256SUMS" "dist/RELEASE-NOTES.md" `
+              --title "GoFlow Agent ${{ steps.version.outputs.version }}" `
+              --notes-file $notes
+          }
